@@ -1,4 +1,4 @@
-# CBS Dark Site Deployment with Terraform
+# Everpure Cloud Dedicated Dark Site Deployment with Terraform
 ---
 
  **Terraform Files for AWS Dark Site customer deploying Pure Cloud Block Store and the Associated Pre-Requisites.** 

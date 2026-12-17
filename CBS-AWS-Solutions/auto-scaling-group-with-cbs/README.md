@@ -1,4 +1,4 @@
-# Provisioning Storage for AWS Auto Scaling Group with Pure Cloud Block Store
+# Provisioning Storage for AWS Auto Scaling Group with Everpure Cloud Dedicated
 
 This repository provides PoC on provisioning and managing storage for EC2 instance running in an Auto Scaling Group  
 It offers two parts: 
