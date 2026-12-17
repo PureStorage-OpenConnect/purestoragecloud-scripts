@@ -1,4 +1,4 @@
-# Sample - Forwarding CBS Metrics to Azure Monitor Agent
+# Sample - Forwarding Everpure Cloud Dedicated Metrics to Azure Monitor Agent
 
 This README provides instructions on how to forward metrics from CBS (Cloud Block Store) to Azure Monitor using Azure FunctionApp. The app utilizes an Azure Function that polls data from the CBS REST API and pushes it to Azure Monitor as Custom Metrics of the FunctionApp.
 

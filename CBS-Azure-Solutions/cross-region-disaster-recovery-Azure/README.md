@@ -1,4 +1,4 @@
-# Cross-Region Azure VM Disaster Recovery with Azure Site Recovery and Pure Cloud Block Store
+# Cross-Region Azure VM Disaster Recovery with Azure Site Recovery and Everpure Cloud Dedicated
 
 This repository provides PoC Azure Runbook Scripts on orchestrating and automating DR for Azure VMs.
 It consists of two PowerShell scripts:
