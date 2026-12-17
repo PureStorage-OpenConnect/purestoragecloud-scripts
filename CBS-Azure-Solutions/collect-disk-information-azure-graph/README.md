@@ -34,11 +34,26 @@ disk inventory rather than a migration candidate list.
 3. Paste the query and select **Run query**.
 4. Select **Download as CSV**.
 
-You need `Microsoft.Compute/disks/read`, `Microsoft.Network/networkInterfaces/read`,
-and `Microsoft.Compute/snapshots/read` on the subscriptions in scope. Reader at
-subscription level covers all three. Reader on only the compute resource groups
-returns the disks but not the NICs, which shows up as an empty `vnetName`. See
-the next section.
+### Permissions
+
+**Reader** on each subscription in scope covers everything below, including the
+PowerShell script with `-IncludeMetrics`. Resource Graph only returns resources
+you can read, so missing access shows up as blank columns, not errors.
+
+| Permission | Used for | If missing |
+| --- | --- | --- |
+| `Microsoft.Compute/disks/read` | The disk rows | No rows |
+| `Microsoft.Compute/virtualMachines/read` | `diskRole`, `attachedVms`, `vmOsType`, latency LUN | `diskRole` falls back to `osType`, `attachedVms` and `vmOsType` blank |
+| `Microsoft.Compute/virtualMachineScaleSets/read` | `vmOsType` and VNet for scale set disks | Blank, `vmss-no-nic-matched` |
+| `Microsoft.Network/networkInterfaces/read` | `vnetName`, `subnetName`, `nicNames` | Blank, `no-nic-matched` |
+| `Microsoft.Compute/snapshots/read` | Snapshot columns, `QueryOrphanedSnapshots` | Counts read 0 |
+| `Microsoft.Resources/subscriptions/read` | `subscriptionName` | Blank |
+| `Microsoft.Insights/metrics/read` on disks and VMs | `-IncludeMetrics` only | `metricsStatus` shows an error |
+
+Reader on only the compute resource groups returns the disks but not the NICs,
+which shows up as an empty `vnetName`. See the next section. `Monitoring Reader`
+also works, since it grants the same `*/read`. A custom role needs the seven
+permissions in the table.
 
 ## Reading the output
 
@@ -158,7 +173,9 @@ to pull observed IOPS, throughput, latency and Standard disk transaction
 estimates from Azure Monitor for each attached disk.
 
 Run it in Azure Cloud Shell (PowerShell) or anywhere with PowerShell 7 and the
-`Az.Accounts` and `Az.ResourceGraph` modules, after `Connect-AzAccount`:
+`Az.Accounts` and `Az.ResourceGraph` modules, after `Connect-AzAccount`. It needs
+the same access as the queries (see [Permissions](#permissions)); Reader covers
+`-IncludeMetrics` too:
 
 ```powershell
 ./Get-AzDiskInventory.ps1                                   # Resource Graph columns only, all readable subscriptions
