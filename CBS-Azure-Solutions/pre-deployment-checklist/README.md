@@ -60,7 +60,7 @@ This script will validate and verify the following:
 
 ## CHANGELOG
 
-- 12/17/26 3.2.0 Temporary resources are always cleaned up, including after failures (#41). HTTPS is now verified from inside the VM with curl, separate from the TCP check (#40). Fixed the VM status wait loop that never refreshed and could hang, added a timeout (#39). Added NTP check for time.windows.com (#32). Removed duplicate endpoint
+- 12/17/26 3.2.0 Temporary resources are always cleaned up, including after failures (#41). HTTPS is now verified from inside the VM with curl, separate from the TCP check (#40). Fixed the VM status wait loop that never refreshed and could hang, added a timeout (#39). Added NTP check for time.windows.com (#32). Removed duplicate endpoint. Timestamped status lines so captured or logged runs show progress. Report details wrap instead of being cut off, and long Azure errors are shortened (full text with -Verbose). Temp NSG gets an explicit deny-all-inbound rule so landing zone policies that deny rule-less NSGs don't block the test. A failed Network Watcher result is a WARNING when HTTPS to the same endpoint succeeded
 - 06/09/26 3.1.3 Improved disk availability checking for No Zonal Regions, better error handling for critical prerequisite failures, removed unused cosmos.azure.com endpoint
 - 03/27/26 3.1.2 Update branding and Region Support
 - 09/18/25 3.1.0 Updated to add Support for V50MP2R2 Model and Bug Fixes

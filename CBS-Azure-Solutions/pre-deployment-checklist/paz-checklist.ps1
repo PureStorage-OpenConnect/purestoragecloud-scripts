@@ -86,6 +86,26 @@ $tempResourceTags = @{} + $tempVmTags
 $tempResourceTags['paz-checklist-run'] = $runId
 $tempResources = [System.Collections.Generic.List[object]]::new()
 
+# Write-Progress bars only show in an interactive console. These lines also reach logs, CI output
+# and redirected runs, so a captured run shows where it is.
+function Write-Stage {
+  param([string]$Message)
+  Write-Host "[$(Get-Date -Format HH:mm:ss)] $Message"
+}
+
+# Azure error messages can run to pages (an invalid VM size lists every size in the region).
+# The report gets the first line, capped; the full text is written with -Verbose.
+function Get-ShortError {
+  param([System.Management.Automation.ErrorRecord]$ErrorRecord)
+  $full = $ErrorRecord.Exception.Message
+  Write-Verbose "Full error: $full"
+  $first = (($full -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 1)
+  if ($null -eq $first) { $first = $full }
+  $first = $first.Trim()
+  if ($first.Length -gt 300) { $first = $first.Substring(0, 300) + "... (run with -Verbose for the full error)" }
+  $first
+}
+
 function Add-TempResource {
   param([string]$Type, [string]$Id)
   $script:tempResources.Add([pscustomobject]@{ Type = $Type; Id = $Id })
@@ -229,6 +249,7 @@ try {
 
   # Resource_Group
   Write-Progress 'Checking vNET presence' -PercentComplete 0
+  Write-Stage 'Checking vNET presence'
 
   $rg = (Get-AzVirtualNetwork -Name $VNETName).ResourceGroupName
   if ($null -eq $rg) {
@@ -250,6 +271,8 @@ try {
 
   Write-Progress 'Checking subnet presence' -PercentComplete 0
 
+  Write-Stage 'Checking subnet presence'
+
   $PSvnet = Get-AzVirtualNetwork -Name $VNETName
   $PSSubnet = Get-AzVirtualNetworkSubnetConfig -Name $vnetSystemSubnetName -VirtualNetwork $PSvnet
   if ($null -eq $PSSubnet) {
@@ -270,6 +293,8 @@ try {
   Write-Progress 'Checking subnet presence' -PercentComplete 100
 
   Write-Progress 'Checking region support' -PercentComplete 0
+
+  Write-Stage 'Checking region support'
   # REGION
   $region = (Get-AzVirtualNetwork -Name  $VNETName).Location
 
@@ -292,6 +317,7 @@ try {
   }
   Write-Progress 'Checking region support' -PercentComplete 100
   Write-Progress 'Checking vCPU limits' -PercentComplete 0
+  Write-Stage 'Checking vCPU limits'
 
   ###################
   ##  vCPU Limits  ##
@@ -358,6 +384,8 @@ try {
   Write-Progress 'Checking vCPU limits' -PercentComplete 100
 
   Write-Progress 'Checking VM Region/Zone Restrictions limits' -PercentComplete 0
+
+  Write-Stage 'Checking VM Region/Zone Restrictions limits'
   Write-Progress 'Checking VM Region/Zone Restrictions limits' -PercentComplete 50
   try {
     $VMRestrictions = Get-AzComputeResourceSku -Location $region | Where-Object { $_.ResourceType -eq 'virtualMachines' -and $_.Name -eq $vmSize } | Select-Object -ExpandProperty RestrictionInfo
@@ -387,6 +415,8 @@ try {
   ###################
 
   Write-Progress 'Checking Managed Disk availability' -PercentComplete 0
+
+  Write-Stage 'Checking Managed Disk availability'
   try {
     $diskSku = Get-AzComputeResourceSku -Location $region | Where-Object { $_.ResourceType -eq 'disks' -and $_.Name -eq $diskType }
 
@@ -446,6 +476,8 @@ try {
 
   Write-Progress 'Checking Service Endpoints' -PercentComplete 0
 
+  Write-Stage 'Checking Service Endpoints'
+
   $ServiceEndpoints = (Get-AzVirtualNetworkSubnetConfig -Name $vnetSystemSubnetName -VirtualNetwork $PSvnet).ServiceEndpoints
 
   Write-Progress 'Checking Service Endpoints' -PercentComplete 33
@@ -486,6 +518,7 @@ try {
   ## Azure IAM Roles ##
   ####################
   Write-Progress 'Checking IAM Role' -PercentComplete 0
+  Write-Stage 'Checking IAM Role'
   $currentContext = Get-AzContext
   if ($currentContext.Account.Type -eq 'ManagedService') {
     $finalReportOutput += [pscustomobject]@{
@@ -536,6 +569,7 @@ try {
 
   try {
     Write-Progress 'Creating a temporary test loadbalancer in System subnet' -PercentComplete 0
+    Write-Stage 'Creating a temporary test loadbalancer in System subnet'
 
     $backendPool = New-AzLoadBalancerBackendAddressPoolConfig -Name myBackendPool
     $frontendIP = New-AzLoadBalancerFrontendIpConfig -Name myFrontendIP -Subnet $PSSubnet
@@ -553,13 +587,20 @@ try {
     Write-Progress 'Creating a temporary test loadbalancer in System subnet' -PercentComplete 100
 
     Write-Progress 'Creating a temporary test VM in System subnet' -PercentComplete 0
+
+    Write-Stage 'Creating a temporary test VM in System subnet'
     ## Define a credential object to store the username and password for the virtual machine
     $UserName = 'azureuser'
     $Password = ConvertTo-SecureString ( -Join ('ABCDabcd&@#$%1234'.tochararray() | Get-Random -Count 10 | ForEach-Object { [char]$_ })) -AsPlainText -Force
     $psCred = New-Object System.Management.Automation.PSCredential($UserName, $Password)
 
+    Write-Stage "Creating temporary NSG and NIC (run $runId)"
+
     Add-TempResource 'Network Security Group' "$rgId/providers/Microsoft.Network/networkSecurityGroups/$nsgName"
-    $NetworkSG = New-AzNetworkSecurityGroup -ResourceGroupName $rg -Location $region -Name $nsgName -Tag $tempResourceTags -Force -ErrorAction Stop
+    # The test VM needs no inbound traffic. An explicit deny rule also keeps the rule list non-empty,
+    # because landing zone policies written as securityRules[*] conditions deny an NSG with no rules.
+    $denyInboundRule = New-AzNetworkSecurityRuleConfig -Name 'DenyAllInbound' -Priority 4096 -Direction Inbound -Access Deny -Protocol '*' -SourceAddressPrefix '*' -SourcePortRange '*' -DestinationAddressPrefix '*' -DestinationPortRange '*'
+    $NetworkSG = New-AzNetworkSecurityGroup -ResourceGroupName $rg -Location $region -Name $nsgName -SecurityRules $denyInboundRule -Tag $tempResourceTags -Force -ErrorAction Stop
 
     Add-TempResource 'Network Interface' "$rgId/providers/Microsoft.Network/networkInterfaces/$nicName"
     $NIC = New-AzNetworkInterface -Name $nicName -ResourceGroupName $rg -Location $region -Subnet $PSSubnet -LoadBalancerBackendAddressPool $bepool -NetworkSecurityGroup $NetworkSG -Tag $tempResourceTags -Force -ErrorAction Stop
@@ -590,6 +631,7 @@ try {
     Write-Progress 'Creating a temporary test VM in System subnet' -PercentComplete 50
 
     # A failed deployment can still leave the VM and its OS disk behind, so record both first
+    Write-Stage "Deploying temporary VM '$tempVMName' ($tempVmOS, $tempVmSize)"
     Add-TempResource 'Virtual Machine' "$rgId/providers/Microsoft.Compute/virtualMachines/$tempVMName"
     Add-TempResource 'OS Disk' "$rgId/providers/Microsoft.Compute/disks/$osDiskName"
     try {
@@ -599,10 +641,12 @@ try {
     }
 
     Write-Progress 'Creating a temporary test VM in System subnet' -PercentComplete 60
+    Write-Stage 'Installing the Network Watcher agent on the temporary VM'
     Set-AzVMExtension -ResourceGroupName $rg -Location $region -VMName $tempVMName -Name 'NetworkWatcherAgentLinux' -ExtensionType 'NetworkWatcherAgentLinux' -Publisher 'Microsoft.Azure.NetworkWatcher' -TypeHandlerVersion '1.4' -ErrorAction Stop | Out-Null
 
     # 2/ Wait for the VM to be running
     ####################
+    Write-Stage "Waiting for the VM to start (timeout $tempVmStartTimeoutMinutes min)"
     $vmStartDeadline = (Get-Date).AddMinutes($tempVmStartTimeoutMinutes)
     while ($true) {
       $vmStatuses = (Get-AzVM -Name $tempVMName -ResourceGroupName $rg -Status -ErrorAction Stop).Statuses
@@ -626,9 +670,9 @@ try {
     $finalReportOutput += [pscustomobject]@{
       TestName = 'Temporary test VM'
       Result   = 'FAILED'
-      Details  = "Could not create the temporary test resources in subnet '$vnetSystemSubnetName', connectivity tests were not run: $($_.Exception.Message)"
+      Details  = "Could not create the temporary test resources in subnet '$vnetSystemSubnetName', connectivity tests were not run: $(Get-ShortError $_)"
     };
-    Write-Host -ForegroundColor Red "Failed to create the temporary test resources: $($_.Exception.Message)"
+    Write-Host -ForegroundColor Red "Failed to create the temporary test resources: $(Get-ShortError $_)"
     exit 1
   }
 
@@ -637,6 +681,7 @@ try {
   # 3/ TCP 443 reachability through Network Watcher
   ####################
   Write-Progress 'Testing TCP connectivity (approx. 5 mins)' -Status 'starting...' -PercentComplete 0
+  Write-Stage 'Testing TCP connectivity (approx. 5 mins)'
 
   $VM1 = Get-AzVM -ResourceGroupName $rg -Name $tempVMName
   $networkWatcher = Get-AzNetworkWatcher | Where-Object -Property Location -EQ -Value $VM1.Location
@@ -644,13 +689,14 @@ try {
   $i = 0;
   foreach ($endpoint in $endpointsToTest) {
     Write-Progress 'Testing TCP connectivity (approx. 5 mins)' -CurrentOperation $endpoint -PercentComplete (($i + 1) * 100 / $endpointsToTest.Count)
+    Write-Stage "  TCP 443 -> $endpoint"
 
     try {
       $TestConnectionStatus = (Test-AzNetworkWatcherConnectivity -NetworkWatcher $networkWatcher -SourceId $VM1.id -DestinationAddress $endpoint -DestinationPort 443 -ErrorAction Stop).ConnectionStatus
       $tcpError = $null
     } catch {
       $TestConnectionStatus = 'Error'
-      $tcpError = $_.Exception.Message
+      $tcpError = Get-ShortError $_
     }
 
     if ($TestConnectionStatus -eq 'Reachable') {
@@ -678,6 +724,7 @@ try {
   # certificate validation and an HTTP response. Any HTTP status (401/403/404 included) means the
   # HTTPS path works. NTP is UDP 123, which Network Watcher cannot test, so a single SNTP query is sent.
   Write-Progress 'Testing HTTPS and NTP from the temporary VM (approx. 2 mins)' -PercentComplete 0
+  Write-Stage 'Testing HTTPS and NTP from the temporary VM (approx. 2 mins)'
 
   $inVmScript = @'
 #!/bin/bash
@@ -805,13 +852,24 @@ PYEOF
     $finalReportOutput += [pscustomobject]@{
       TestName = 'HTTPS and NTP tests'
       Result   = 'FAILED'
-      Details  = "Could not run the HTTPS and NTP tests on the temporary VM: $($_.Exception.Message)"
+      Details  = "Could not run the HTTPS and NTP tests on the temporary VM: $(Get-ShortError $_)"
     };
   } finally {
     Remove-Item -Path $inVmScriptPath -Force -ErrorAction SilentlyContinue
   }
 
   Write-Progress 'Testing HTTPS and NTP from the temporary VM (approx. 2 mins)' -PercentComplete 100
+
+  # A completed HTTPS session from the VM proves TCP 443 works. Network Watcher connectivity checks
+  # can fail transiently, so a failed TCP row for an endpoint whose HTTPS check passed is a warning.
+  foreach ($endpoint in $endpointsToTest) {
+    $httpsRow = $finalReportOutput | Where-Object { $_.TestName -eq "$endpoint HTTPS" -and $_.Result -eq 'OK' }
+    $tcpRow = $finalReportOutput | Where-Object { $_.TestName -eq "$endpoint TCP 443" -and $_.Result -eq 'FAILED' }
+    if ($httpsRow -and $tcpRow) {
+      $tcpRow.Result = 'WARNING'
+      $tcpRow.Details = "$($tcpRow.Details). HTTPS from the test VM to $endpoint succeeded, so TCP 443 works; the Network Watcher result is likely transient"
+    }
+  }
 }
 
 finally {
@@ -823,6 +881,7 @@ finally {
         $step = 0
         foreach ($type in $cleanupOrder) {
             $step++
+            Write-Stage "Cleanup: removing $type"
             Write-Progress 'Removing temporary test resources' -CurrentOperation $type -PercentComplete ($step * 100 / $cleanupOrder.Count)
             foreach ($resource in ($tempResources | Where-Object Type -EQ $type)) {
                 $lastError = $null
@@ -837,7 +896,7 @@ finally {
                             $lastError = $null
                             break
                         }
-                        $lastError = $_.Exception.Message
+                        $lastError = Get-ShortError $_
                         if ($attempt -lt 3) { Start-Sleep -Seconds 30 }
                     }
                 }
@@ -886,7 +945,8 @@ finally {
         {
             switch ($_.Result) {
                 { $_ -eq "OK" } { $color = "$($PSStyle.Foreground.Green)" }
-                { $_ -ne "OK" } { $color = "$($PSStyle.Foreground.Red)$($PSStyle.Blink)" }
+                { $_ -in "WARNING", "SKIPPED" } { $color = "$($PSStyle.Foreground.Yellow)" }
+                { $_ -notin "OK", "WARNING", "SKIPPED" } { $color = "$($PSStyle.Foreground.Red)$($PSStyle.Blink)" }
             }
             "$color$($_.Result)$($PSStyle.Reset)"
         }
@@ -899,5 +959,5 @@ finally {
             "$color$($_.Details)$($PSStyle.Reset)"
         }
 
-    }
+    } -Wrap
 }
