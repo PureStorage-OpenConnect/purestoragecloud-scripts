@@ -1,6 +1,6 @@
 # Collect Azure VM disk information with Resource Graph
 
-Two Azure Resource Graph queries that inventory managed disks across every
+Azure Resource Graph queries that inventory managed disks across every
 subscription you can read. Use the output to size an Everpure Cloud (Cloud Block
 Store) deployment: which data disks exist, how big they are, what they cost to
 run today, and which VNets they would need to be reachable from.
@@ -14,14 +14,15 @@ in the Azure portal, then export to CSV.
 
 | File | Scope | Extra data |
 | --- | --- | --- |
-| `QueryDataDisks` | Data disks only (`properties.osType` is null) | Subscription name, full resource ID, snapshot rollup |
+| `QueryDataDisks` | Data disks only (`diskRole` is `data`) | Subscription name, full resource ID, snapshot rollup, shared disk VMs |
 | `QueryAllDisks` | Every managed disk, OS and data | Same columns as `QueryDataDisks` |
+| `QueryOrphanedSnapshots` | Snapshots whose source disk no longer exists | Size, SKU, created date, source name |
 
 `QueryDataDisks` is the one you want for sizing. OS disks stay on Azure managed
 disks; only data disks are candidates to move to Everpure Cloud, so filtering
 them out up front keeps the capacity totals honest.
 
-`QueryAllDisks` is the same query with the OS-disk filter removed. Every other
+`QueryAllDisks` is the same query with the `diskRole == 'data'` filter removed. Every other
 clause, join and output column is identical. Reach for it when you need a full
 disk inventory rather than a migration candidate list.
 
@@ -41,9 +42,22 @@ the next section.
 
 ## Reading the output
 
-`osDisk` is empty for a data disk and holds `Windows` or `Linux` for an OS disk.
-In `QueryDataDisks` every row is a data disk, so the column is always empty; it
-is kept so the two queries produce the same schema.
+`diskRole` is `os` or `data`, and it is the column to filter on. It comes from
+the VM's storage profile: a disk the VM lists as its `osDisk` is `os`, a disk it
+lists under `dataDisks` is `data`. Disks no VM lists (unattached disks and disks
+on Uniform scale set instances) fall back to `properties.osType`.
+
+`osDisk` is the disk's own `properties.osType`. Azure sets it on OS disks, but a
+disk created from an OS disk or OS snapshot keeps it even when it is attached as
+a data disk. Older versions of `QueryDataDisks` filtered on it and left those
+disks out (9 attached data disks in one test tenant). It is still in the output
+under the same name, so expect `Windows` or `Linux` on a few data disk rows.
+
+`maxShares` and `attachedVms` cover shared disks. A disk with `maxShares` above 1
+can be attached to several VMs at once, as in a Windows Server Failover Cluster.
+`managedBy`, `VmName` and the VNet columns name only one of those VMs, so
+`attachedVms` lists every VM whose storage profile references the disk,
+separated by semicolons. Each disk is still one row.
 
 `vmOsType` is the operating system of the **VM the disk is attached to**, which
 is the column you want when you need to tell Windows and Linux workloads apart.
@@ -57,17 +71,35 @@ to read it from.
 billed but connected to nothing. `Unattached` disks bill at full provisioned
 capacity and are worth calling out separately in a sizing conversation.
 
-`snapshotBilledCapacityGB` sums only full (non-incremental) snapshots, which bill
-at the source disk's provisioned size. Incremental snapshots bill on written
-delta, and Resource Graph does not expose that delta, so this column is a floor
-rather than a total. `incrementalSnapshotCount` tells you how many snapshots are
-missing from the figure. `snapshotProvisionedCapacityGB` counts both kinds at
-source-disk size, which is the upper bound.
+`snapshotBilledCapacityGB` is **not** a billed amount, despite the name. It is
+the provisioned size of the disk's full (non-incremental) snapshots. Azure bills
+full snapshots on used size and incremental snapshots on changed data, and
+Resource Graph exposes neither, so no query here can report what snapshots
+actually bill. The column keeps its name because existing reports depend on it.
+Read it as "full snapshot provisioned GB". `incrementalSnapshotCount` tells you
+how many snapshots it leaves out. `snapshotProvisionedCapacityGB` counts both
+kinds at provisioned size, which is the upper bound.
+
+Snapshot columns only count snapshots of disks that still exist. Snapshots left
+behind after their disk was deleted are in `QueryOrphanedSnapshots`, below.
 
 `diskIOPS` and `diskBW` are the values the disk resource reports. Premium SSD v2
 and Ultra Disk set these explicitly per disk; other SKUs report the tier default
 for their size. They are not observed throughput. Pull that from Azure Monitor if
 you need it.
+
+### Orphaned snapshots
+
+`QueryOrphanedSnapshots` lists snapshots whose `creationData.sourceResourceId`
+points at a disk or snapshot that no longer exists in the scope you can read.
+They keep billing after the source is gone and never show up in the disk queries.
+In one test tenant this was 1,197 snapshots and 136 TB provisioned. Columns are
+`azureRegion`, `subscriptionName`, `resourceGroup`, `resourceId`, `snapshotName`,
+`snapshotSku`, `snapshotSizeGB`, `incremental`, `createdDateTime`, `sourceType`
+(`disks` or `snapshots`), `sourceName` and `sourceResourceId`.
+
+A source in a subscription outside your scope also looks deleted. Run it with the
+same scope as the disk query, and check `sourceResourceId` before deleting anything.
 
 ### When vnetName is empty
 
@@ -130,6 +162,7 @@ Run it in Azure Cloud Shell (PowerShell) or anywhere with PowerShell 7 and the
 ./Get-AzDiskInventory.ps1 -SubscriptionId <id> -Days 30 -Interval PT15M
 ./Get-AzDiskInventory.ps1 -IncludeOsDisks
 ./Get-AzDiskInventory.ps1 -SkipMetrics                      # Resource Graph columns only
+./Get-AzDiskInventory.ps1 -IncludeOrphanedSnapshots         # also writes <name>-orphaned-snapshots.csv
 ```
 
 It reads the query files from its own folder, or downloads them from this repo
@@ -141,6 +174,7 @@ when run on its own, and writes `disk-inventory-<date>.csv`.
 | `-Days` | 7 | 1 to 93, Azure Monitor platform metric retention |
 | `-Interval` | PT1H | PT5M, PT15M, PT30M or PT1H. Averages and peaks are per interval |
 | `-IncludeOsDisks` | off | Use `QueryAllDisks` |
+| `-IncludeOrphanedSnapshots` | off | Also run `QueryOrphanedSnapshots` into a second CSV |
 | `-SkipMetrics` | off | Skip Azure Monitor, Resource Graph columns only |
 | `-ThrottleLimit` | 8 | Parallel Azure Monitor calls |
 | `-OutputPath` | `./disk-inventory-<date>.csv` | |
@@ -153,11 +187,19 @@ Columns added after the Resource Graph columns:
 - `avgIOSizeKiB`, `totalIOs`: over the whole window.
 - `avgReadLatencyMs`, `avgWriteLatencyMs`, `avgLatencyMs`, `peakLatencyMs`:
   Azure publishes latency on the VM, split by LUN, so the script maps each disk
-  to its VM and LUN. OS disks use the VM's `OS Disk Latency` metrics.
+  to its VM and LUN. OS disks use the VM's `OS Disk Latency` metrics. A shared
+  disk uses the VM in `managedBy`.
 - `estBillableTransactions`, `estTransactionUnits10k`: Standard HDD and Standard
   SSD only. Each IO up to 256 KiB counts as one transaction and larger IOs as
-  several, worked out per interval from bytes and IOs. Standard disks bill per
-  10,000 transactions. Treat it as an estimate: it ignores any billing caps.
+  several. Azure Monitor only gives the average IO size per interval, so each
+  interval's IOs are multiplied by average size / 256 KiB, with a minimum of 1.
+  Standard disks bill per 10,000 transactions. Treat it as an estimate: a mix of
+  small and large IOs in one interval reads a little low, and it ignores any
+  billing caps.
+  In a test on a Standard HDD disk with 15 minutes of 4 KiB writes and 15
+  minutes of 1 MiB writes, Azure Monitor counted 504,240 and 80,580 IOs, and the
+  estimate came to 826,560 transactions: exactly one per small IO and four per
+  1 MiB IO. Azure Monitor's IO counts were within 1% of what fio reported.
 - `metricsStatus`: `ok`, `unattached-disk`, `no-metric-data (VM deallocated)`,
   `no-metric-data`, `not-found (deleted during run)`, or `error: ...`. Latency is not collected for disks on
   Uniform scale set instances, which shows as `ok (latency not collected ...)`.
@@ -184,7 +226,7 @@ referencing it twice returns `DisallowedMaxNumberOfRemoteTables`. Both queries
 have been run successfully through the Resource Graph REST API as well as
 Resource Graph Explorer.
 
-If you extend them, count the operations first. The current shape is four joins
+If you extend them, count the operations first. The current shape is five joins
 plus two unions, which is **above** the documented ceiling of three combined
 `join` and `union` operations. Both queries execute today through Resource Graph
 Explorer and the REST API, verified, but that extra headroom is undocumented and

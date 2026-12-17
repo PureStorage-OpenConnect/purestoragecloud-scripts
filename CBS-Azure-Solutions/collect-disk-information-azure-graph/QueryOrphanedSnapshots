@@ -1,0 +1,26 @@
+resources
+| where type =~ 'microsoft.compute/snapshots'
+| extend sourceResourceId = tostring(properties.creationData.sourceResourceId)
+| extend sourceKey = tolower(sourceResourceId)
+| join kind=leftouter (
+    resources
+    | where type in~ ('microsoft.compute/disks', 'microsoft.compute/snapshots')
+    | project sourceKey = tolower(id), sourceFound = 1
+) on sourceKey
+| where isnotempty(sourceKey) and isnull(sourceFound)
+| join kind=leftouter (
+    resourcecontainers
+    | where type =~ 'microsoft.resources/subscriptions'
+    | project subscriptionName = name, subscriptionId
+) on subscriptionId
+| extend azureRegion = location
+| extend resourceId = tolower(tostring(id))
+| extend snapshotName = name
+| extend snapshotSku = tostring(sku.name)
+| extend snapshotSizeGB = toint(properties.diskSizeGB)
+| extend incremental = tobool(properties.incremental)
+| extend sourceType = tostring(split(sourceKey, '/')[7])
+| extend sourceName = tostring(split(sourceResourceId, '/')[8])
+| extend createdDateTime = tostring(properties.timeCreated)
+| project azureRegion, subscriptionName, resourceGroup, resourceId, snapshotName, snapshotSku,
+    snapshotSizeGB, incremental, createdDateTime, sourceType, sourceName, sourceResourceId

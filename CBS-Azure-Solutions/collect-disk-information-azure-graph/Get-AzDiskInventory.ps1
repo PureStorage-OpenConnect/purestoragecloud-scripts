@@ -1,6 +1,6 @@
 <#
     Get-AzDiskInventory.ps1 -
-    Version:        1.0.0
+    Version:        1.1.0
     Author:         David Stamen @ Everpure
 .SYNOPSIS
     Managed disk inventory from Azure Resource Graph, with observed performance, latency and
@@ -21,6 +21,9 @@
     Metric granularity used for averages and peaks. PT5M, PT15M, PT30M or PT1H. Default PT1H.
 .PARAMETER IncludeOsDisks
     Use QueryAllDisks (OS and data disks) instead of QueryDataDisks.
+.PARAMETER IncludeOrphanedSnapshots
+    Also run QueryOrphanedSnapshots and write snapshots whose source disk no longer exists to a
+    second CSV next to -OutputPath (<name>-orphaned-snapshots.csv).
 .PARAMETER SkipMetrics
     Only run the Resource Graph query. Output matches the portal CSV.
 .PARAMETER ThrottleLimit
@@ -28,7 +31,7 @@
 .PARAMETER OutputPath
     CSV file to write. Defaults to ./disk-inventory-<yyyyMMdd-HHmm>.csv
 .PARAMETER QueryPath
-    Folder holding QueryDataDisks and QueryAllDisks. Defaults to this script's folder, then GitHub.
+    Folder holding QueryDataDisks, QueryAllDisks and QueryOrphanedSnapshots. Defaults to this script's folder, then GitHub.
 .EXAMPLE
     ./Get-AzDiskInventory.ps1
 .EXAMPLE
@@ -53,6 +56,8 @@ param (
 
   [switch]$IncludeOsDisks,
 
+  [switch]$IncludeOrphanedSnapshots,
+
   [switch]$SkipMetrics,
 
   [ValidateRange(1, 32)]
@@ -64,7 +69,7 @@ param (
 )
 
 $ErrorActionPreference = 'Stop'
-$ScriptVersion = '1.0.0'
+$ScriptVersion = '1.1.0'
 
 function Write-Stage {
   param([string]$Message)
@@ -152,8 +157,12 @@ resources
 | where isnotempty(dd.managedDisk.id)
 | project diskId = tolower(tostring(dd.managedDisk.id)), vmId = tolower(id), lun = tostring(dd.lun)
 '@
+  # A shared disk (maxShares > 1) has one row per VM. Keep them all and prefer the VM in managedBy.
   $lunMap = @{}
-  foreach ($row in (Invoke-GraphQuery -Query $lunQuery -OrderBy diskId)) { $lunMap[$row.diskId] = $row }
+  foreach ($row in (Invoke-GraphQuery -Query $lunQuery -OrderBy diskId)) {
+    if (-not $lunMap.ContainsKey($row.diskId)) { $lunMap[$row.diskId] = [System.Collections.Generic.List[object]]::new() }
+    $lunMap[$row.diskId].Add($row)
+  }
 
   # 3/ Build one work item per disk
   ####################
@@ -165,14 +174,16 @@ resources
   $work = foreach ($disk in $disks) {
     $diskId = [string]$disk.resourceId
     $managedBy = [string]$disk.managedBy
-    $isOs = -not [string]::IsNullOrEmpty([string]$disk.osDisk)
+    # diskRole comes from the VM's storage profile. osType alone is wrong for data disks made from an OS disk.
+    $isOs = if ($disk.PSObject.Properties.Name -contains 'diskRole') { $disk.diskRole -eq 'os' } else { -not [string]::IsNullOrEmpty([string]$disk.osDisk) }
     $latency = $null
     $note = $null
     if ($managedBy) {
       if ($isOs) {
         $latency = @{ ResourceId = $managedBy; Metrics = 'OS Disk Read Latency,OS Disk Write Latency,OS Disk Latency'; Filter = $null }
       } elseif ($lunMap.ContainsKey($diskId)) {
-        $m = $lunMap[$diskId]
+        $m = $lunMap[$diskId] | Where-Object vmId -eq $managedBy.ToLower() | Select-Object -First 1
+        if (-not $m) { $m = $lunMap[$diskId][0] }
         $latency = @{ ResourceId = $m.vmId; Metrics = 'Data Disk Read Latency,Data Disk Write Latency,Data Disk Latency'; Filter = "LUN eq '$($m.lun)'" }
       } elseif ($managedBy -match '/virtualMachineScaleSets/') {
         $note = 'latency not collected for scale set instances'
@@ -273,9 +284,11 @@ resources
             $intervalBytes = $bytes * $secs
             $totalIOs += $intervalIOs
             $totalBytes += $intervalBytes
-            # Standard HDD/SSD bill each IO up to 256 KiB as one transaction; larger IOs count as several
+            # Standard HDD/SSD bill each IO up to 256 KiB as one transaction; larger IOs count as several.
+            # Metrics only give the average IO size, so scale by avg/256 KiB (minimum 1). Rounding the
+            # average up overcounts: 1 MiB writes report about 1026 KiB, which would round up to 5, not 4.
             $avgIO = if ($intervalIOs -gt 0) { $intervalBytes / $intervalIOs } else { 0 }
-            $txn += $intervalIOs * [math]::Max(1, [math]::Ceiling($avgIO / 256KB))
+            $txn += $intervalIOs * [math]::Max(1, $avgIO / 256KB)
           }
           $out.avgIOPS = [math]::Round(($iops | Measure-Object -Average).Average, 1)
           $out.peakIOPS = [math]::Round(($iops | Measure-Object -Maximum).Maximum, 1)
@@ -364,6 +377,15 @@ $summary = $results | Group-Object diskType | Sort-Object Name | ForEach-Object 
   }
 }
 $summary | Format-Table -AutoSize
+
+if ($IncludeOrphanedSnapshots) {
+  Write-Stage 'Running Resource Graph query QueryOrphanedSnapshots'
+  $orphans = Invoke-GraphQuery -Query (Get-QueryText 'QueryOrphanedSnapshots') -OrderBy resourceId
+  $orphanPath = [System.IO.Path]::ChangeExtension($OutputPath, $null).TrimEnd('.') + '-orphaned-snapshots.csv'
+  $orphans | Export-Csv -Path $orphanPath -Encoding utf8
+  $orphanGB = [int64]($orphans | ForEach-Object { [double]$_.snapshotSizeGB } | Measure-Object -Sum).Sum
+  Write-Stage "Wrote $(@($orphans).Count) snapshots whose source disk no longer exists ($orphanGB GB provisioned) to $orphanPath"
+}
 
 if (-not $SkipMetrics) {
   $statusSummary = $results | Group-Object metricsStatus | Sort-Object Count -Descending |

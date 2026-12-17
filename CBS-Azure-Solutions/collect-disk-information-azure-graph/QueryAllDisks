@@ -10,6 +10,24 @@ resources
 | extend resourceId = tolower(tostring(id))
 | join kind=leftouter (
     resources
+    | where type =~ 'microsoft.compute/virtualmachines'
+    | project vmName = name, osRef = tolower(tostring(properties.storageProfile.osDisk.managedDisk.id)), dataDisks = properties.storageProfile.dataDisks
+    | mv-expand dd = iff(array_length(dataDisks) > 0, dataDisks, dynamic([null]))
+    | extend dataRef = tolower(tostring(dd.managedDisk.id))
+    | project vmName, ref = pack_array(pack('id', osRef, 'os', 1), pack('id', dataRef, 'os', 0))
+    | mv-expand ref
+    | extend attachDiskId = tostring(ref.id), attachIsOs = toint(ref.os)
+    | where isnotempty(attachDiskId)
+    | summarize attachedVms = strcat_array(array_sort_asc(make_set(vmName)), ';'),
+        attachedAsOs = max(attachIsOs)
+        by attachDiskId
+) on $left.resourceId == $right.attachDiskId
+| extend diskRole = case(
+    isnotnull(attachedAsOs), iff(attachedAsOs == 1, 'os', 'data'),
+    isnotnull(properties.osType), 'os',
+    'data')
+| join kind=leftouter (
+    resources
     | where type =~ 'microsoft.network/networkinterfaces'
     | extend ownerKey = tolower(tostring(properties.virtualMachine.id))
     | where isnotempty(ownerKey)
@@ -86,7 +104,10 @@ resources
 | extend diskBW = tostring(properties.diskMBpsReadWrite)
 | extend diskIOPS = tostring(properties.diskIOPSReadWrite)
 | extend createdDateTime = tostring(properties.timeCreated)
+| extend maxShares = toint(properties.maxShares)
+| extend attachedVms = coalesce(attachedVms, '')
 | project azureRegion, azureZone, subscriptionName, resourceGroup, resourceId, resourceName,
     diskName, diskType, osDisk, vmOsType, diskSize, diskBW, diskIOPS, diskState, managedBy, createdDateTime,
     VmName, vmssName, vnetName, subnetName, nicNames, vnetLookupStatus,
-    snapshotCount, incrementalSnapshotCount, snapshotBilledCapacityGB, snapshotProvisionedCapacityGB
+    snapshotCount, incrementalSnapshotCount, snapshotBilledCapacityGB, snapshotProvisionedCapacityGB,
+    diskRole, maxShares, attachedVms
