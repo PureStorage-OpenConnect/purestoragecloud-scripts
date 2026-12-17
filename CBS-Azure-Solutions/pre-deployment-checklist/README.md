@@ -52,7 +52,7 @@ This script will validate and verify the following:
 - Check if there are any region or zonal restrictions on the instance.
 - Check if the required disk SKU (PremiumV2 or Ultra) is available in the region (including No Zonal Regions).
 - Check if the System Subnet has the required Azure Service Endpoints (KeyVault and Storage).
-- Check if the System Subnet has outbound internet access to Pure Storage cloud services:
+- Check if the System Subnet has outbound internet access to Everpure cloud services:
   - TCP 443 reachability through Azure Network Watcher.
   - HTTPS from inside the temporary VM with curl (DNS, TLS with certificate validation, HTTP response). The Pure cloud-support endpoints use mutual TLS, so a request for a client certificate counts as success.
   - NTP (UDP 123) to `time.windows.com` from inside the temporary VM.

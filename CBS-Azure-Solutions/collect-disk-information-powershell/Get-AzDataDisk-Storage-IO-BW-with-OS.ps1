@@ -1,4 +1,9 @@
 <#
+DEPRECATED. Use Get-AzDiskInventory.ps1 in CBS-Azure-Solutions/collect-disk-information-azure-graph instead:
+https://github.com/PureStorage-OpenConnect/purestoragecloud-scripts/tree/main/CBS-Azure-Solutions/collect-disk-information-azure-graph
+It covers every subscription you can read, and -IncludeMetrics adds IOPS, MB/s, latency and Standard disk
+transaction estimates. This script is kept for reference and is no longer updated.
+
 Get-AzDataDisk-IO-BW.ps1
 Version:        1.3
 Authors:        Adam Mazouz @ Pure Storage
@@ -40,6 +45,9 @@ param (
     [string]
     $resourceGroupName
 )
+
+Write-Warning ('This script is deprecated and no longer updated. Use Get-AzDiskInventory.ps1 instead: ' +
+  'https://github.com/PureStorage-OpenConnect/purestoragecloud-scripts/tree/main/CBS-Azure-Solutions/collect-disk-information-azure-graph')
 
 # # Connect to your Azure account
 # Connect-AzAccount

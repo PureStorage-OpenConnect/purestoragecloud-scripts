@@ -188,6 +188,8 @@ the same access as the queries (see [Permissions](#permissions)); Reader covers
 It reads the query files from its own folder, or downloads them from this repo
 when run on its own, and writes `disk-inventory-<date>.csv`.
 
+![Get-AzDiskInventory.ps1 output with -IncludeOsDisks -IncludeMetrics](powershell-output.png)
+
 | Parameter | Default | |
 | --- | --- | --- |
 | `-SubscriptionId` | all readable | One or more subscription IDs |
