@@ -114,6 +114,63 @@ Under **Flexible** orchestration instances are ordinary
 `Microsoft.Compute/virtualMachines` with standalone NICs, so they resolve
 through the normal path and return `ok`.
 
+## PowerShell: same output plus observed performance
+
+Resource Graph only holds resource properties, so `diskIOPS` and `diskBW` above
+are provisioned values, not what the disk actually does. `Get-AzDiskInventory.ps1`
+runs the same query (`QueryDataDisks`, or `QueryAllDisks` with `-IncludeOsDisks`)
+so every column matches the portal CSV, then adds Azure Monitor metrics for each
+attached disk.
+
+Run it in Azure Cloud Shell (PowerShell) or anywhere with PowerShell 7 and the
+`Az.Accounts` and `Az.ResourceGraph` modules, after `Connect-AzAccount`:
+
+```powershell
+./Get-AzDiskInventory.ps1                                   # all readable subscriptions, last 7 days
+./Get-AzDiskInventory.ps1 -SubscriptionId <id> -Days 30 -Interval PT15M
+./Get-AzDiskInventory.ps1 -IncludeOsDisks
+./Get-AzDiskInventory.ps1 -SkipMetrics                      # Resource Graph columns only
+```
+
+It reads the query files from its own folder, or downloads them from this repo
+when run on its own, and writes `disk-inventory-<date>.csv`.
+
+| Parameter | Default | |
+| --- | --- | --- |
+| `-SubscriptionId` | all readable | One or more subscription IDs |
+| `-Days` | 7 | 1 to 93, Azure Monitor platform metric retention |
+| `-Interval` | PT1H | PT5M, PT15M, PT30M or PT1H. Averages and peaks are per interval |
+| `-IncludeOsDisks` | off | Use `QueryAllDisks` |
+| `-SkipMetrics` | off | Skip Azure Monitor, Resource Graph columns only |
+| `-ThrottleLimit` | 8 | Parallel Azure Monitor calls |
+| `-OutputPath` | `./disk-inventory-<date>.csv` | |
+
+Columns added after the Resource Graph columns:
+
+- `avgIOPS`, `peakIOPS`, `avgMBps`, `peakMBps`: read plus write, from the disk's
+  `Composite Disk` metrics. The peak is the busiest interval's average, so a
+  shorter `-Interval` shows sharper peaks.
+- `avgIOSizeKiB`, `totalIOs`: over the whole window.
+- `avgReadLatencyMs`, `avgWriteLatencyMs`, `avgLatencyMs`, `peakLatencyMs`:
+  Azure publishes latency on the VM, split by LUN, so the script maps each disk
+  to its VM and LUN. OS disks use the VM's `OS Disk Latency` metrics.
+- `estBillableTransactions`, `estTransactionUnits10k`: Standard HDD and Standard
+  SSD only. Each IO up to 256 KiB counts as one transaction and larger IOs as
+  several, worked out per interval from bytes and IOs. Standard disks bill per
+  10,000 transactions. Treat it as an estimate: it ignores any billing caps.
+- `metricsStatus`: `ok`, `unattached-disk`, `no-metric-data (VM deallocated)`,
+  `no-metric-data`, `not-found (deleted during run)`, or `error: ...`. Latency is not collected for disks on
+  Uniform scale set instances, which shows as `ok (latency not collected ...)`.
+- `metricsDays`, `metricsInterval`: the window the numbers cover.
+
+Metrics take roughly one call per disk for performance and one for latency, run
+in parallel. In testing, 92 disks took about 2 minutes for 30 days of data, and 865 disks across 23 subscriptions took about 20 minutes for 7 days.
+Azure Monitor throttling is retried automatically.
+
+When paging through results with the API, sort the query first. Without a
+stable sort these joins return duplicate rows and skip others across pages. The
+script appends `| order by resourceId asc` for that reason.
+
 ## Limits
 
 CSV export from Resource Graph Explorer stops at **55,000 rows**. This is a
