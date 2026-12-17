@@ -146,23 +146,26 @@ Under **Flexible** orchestration instances are ordinary
 `Microsoft.Compute/virtualMachines` with standalone NICs, so they resolve
 through the normal path and return `ok`.
 
-## PowerShell: same output plus observed performance
+## PowerShell: same output, optional performance and transactions
+
+`Get-AzDiskInventory.ps1` runs the same query (`QueryDataDisks`, or
+`QueryAllDisks` with `-IncludeOsDisks`) and writes a CSV with the same columns
+as the portal export. By default that is all it does.
 
 Resource Graph only holds resource properties, so `diskIOPS` and `diskBW` above
-are provisioned values, not what the disk actually does. `Get-AzDiskInventory.ps1`
-runs the same query (`QueryDataDisks`, or `QueryAllDisks` with `-IncludeOsDisks`)
-so every column matches the portal CSV, then adds Azure Monitor metrics for each
-attached disk.
+are provisioned values, not what the disk actually does. Add `-IncludeMetrics`
+to pull observed IOPS, throughput, latency and Standard disk transaction
+estimates from Azure Monitor for each attached disk.
 
 Run it in Azure Cloud Shell (PowerShell) or anywhere with PowerShell 7 and the
 `Az.Accounts` and `Az.ResourceGraph` modules, after `Connect-AzAccount`:
 
 ```powershell
-./Get-AzDiskInventory.ps1                                   # all readable subscriptions, last 7 days
-./Get-AzDiskInventory.ps1 -SubscriptionId <id> -Days 30 -Interval PT15M
-./Get-AzDiskInventory.ps1 -IncludeOsDisks
-./Get-AzDiskInventory.ps1 -SkipMetrics                      # Resource Graph columns only
+./Get-AzDiskInventory.ps1                                   # Resource Graph columns only, all readable subscriptions
+./Get-AzDiskInventory.ps1 -IncludeOsDisks                   # OS disks too
 ./Get-AzDiskInventory.ps1 -IncludeOrphanedSnapshots         # also writes <name>-orphaned-snapshots.csv
+./Get-AzDiskInventory.ps1 -IncludeMetrics                   # add IOPS, latency and transactions, last 7 days
+./Get-AzDiskInventory.ps1 -SubscriptionId <id> -IncludeMetrics -Days 30 -Interval PT15M
 ```
 
 It reads the query files from its own folder, or downloads them from this repo
@@ -171,15 +174,15 @@ when run on its own, and writes `disk-inventory-<date>.csv`.
 | Parameter | Default | |
 | --- | --- | --- |
 | `-SubscriptionId` | all readable | One or more subscription IDs |
-| `-Days` | 7 | 1 to 93, Azure Monitor platform metric retention |
-| `-Interval` | PT1H | PT5M, PT15M, PT30M or PT1H. Averages and peaks are per interval |
 | `-IncludeOsDisks` | off | Use `QueryAllDisks` |
 | `-IncludeOrphanedSnapshots` | off | Also run `QueryOrphanedSnapshots` into a second CSV |
-| `-SkipMetrics` | off | Skip Azure Monitor, Resource Graph columns only |
-| `-ThrottleLimit` | 8 | Parallel Azure Monitor calls |
+| `-IncludeMetrics` | off | Add the Azure Monitor columns below |
+| `-Days` | 7 | With `-IncludeMetrics`: 1 to 93, Azure Monitor platform metric retention |
+| `-Interval` | PT1H | With `-IncludeMetrics`: PT5M, PT15M, PT30M or PT1H. Averages and peaks are per interval |
+| `-ThrottleLimit` | 8 | With `-IncludeMetrics`: parallel Azure Monitor calls |
 | `-OutputPath` | `./disk-inventory-<date>.csv` | |
 
-Columns added after the Resource Graph columns:
+Columns `-IncludeMetrics` adds after the Resource Graph columns:
 
 - `avgIOPS`, `peakIOPS`, `avgMBps`, `peakMBps`: read plus write, from the disk's
   `Composite Disk` metrics. The peak is the busiest interval's average, so a

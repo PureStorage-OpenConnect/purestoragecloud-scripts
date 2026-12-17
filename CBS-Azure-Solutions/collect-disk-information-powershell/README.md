@@ -1,6 +1,6 @@
 # Collect Azure Managed Disk information using Az PowerShell SDK
 
-> **Deprecated.** Use [`Get-AzDiskInventory.ps1`](../collect-disk-information-azure-graph/README.md#powershell-same-output-plus-observed-performance) in the Azure Graph folder instead. It returns the same columns as the Resource Graph queries across every subscription you can read, and adds observed IOPS, MB/s, latency and Standard HDD/SSD transaction estimates from Azure Monitor. These scripts are kept for reference and are no longer updated.
+> **Deprecated.** Use [`Get-AzDiskInventory.ps1`](../collect-disk-information-azure-graph/README.md#powershell-same-output-optional-performance-and-transactions) in the Azure Graph folder instead. It returns the same columns as the Resource Graph queries across every subscription you can read. With `-IncludeMetrics` it adds observed IOPS, MB/s, latency and Standard HDD/SSD transaction estimates from Azure Monitor. These scripts are kept for reference and are no longer updated.
 
 Follow the below step to collect Azure VM data disk information.
 

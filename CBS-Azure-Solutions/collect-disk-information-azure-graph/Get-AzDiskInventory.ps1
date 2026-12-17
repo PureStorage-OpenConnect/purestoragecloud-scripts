@@ -3,12 +3,13 @@
     Version:        1.1.0
     Author:         David Stamen @ Everpure
 .SYNOPSIS
-    Managed disk inventory from Azure Resource Graph, with observed performance, latency and
-    transaction estimates from Azure Monitor added to every row.
+    Managed disk inventory from Azure Resource Graph. With -IncludeMetrics, observed performance,
+    latency and transaction estimates from Azure Monitor are added to every row.
 .DESCRIPTION
     Runs the same Resource Graph query as the portal (QueryDataDisks, or QueryAllDisks with
     -IncludeOsDisks), so every column matches the CSV you would export from Resource Graph Explorer.
-    It then adds Azure Monitor metrics for each attached disk over the last -Days days:
+    By default that is all it does. With -IncludeMetrics it also adds Azure Monitor metrics for each
+    attached disk over the last -Days days:
     - observed IOPS and MB/s (average and peak interval average)
     - read, write and overall latency in milliseconds (VM metric, per LUN)
     - billable transaction estimate for Standard HDD and Standard SSD disks
@@ -16,7 +17,7 @@
 .PARAMETER SubscriptionId
     One or more subscription IDs to query. Defaults to every subscription you can read in the tenant.
 .PARAMETER Days
-    How many days of metrics to collect. 1 to 93 (Azure Monitor platform metric retention). Default 7.
+    With -IncludeMetrics, how many days of metrics to collect. 1 to 93 (Azure Monitor platform metric retention). Default 7.
 .PARAMETER Interval
     Metric granularity used for averages and peaks. PT5M, PT15M, PT30M or PT1H. Default PT1H.
 .PARAMETER IncludeOsDisks
@@ -24,8 +25,9 @@
 .PARAMETER IncludeOrphanedSnapshots
     Also run QueryOrphanedSnapshots and write snapshots whose source disk no longer exists to a
     second CSV next to -OutputPath (<name>-orphaned-snapshots.csv).
-.PARAMETER SkipMetrics
-    Only run the Resource Graph query. Output matches the portal CSV.
+.PARAMETER IncludeMetrics
+    Add Azure Monitor columns: IOPS, MB/s, IO size, latency and Standard disk transaction estimates.
+    Off by default, so a plain run gives the same columns as the portal CSV.
 .PARAMETER ThrottleLimit
     Parallel Azure Monitor calls. Default 8.
 .PARAMETER OutputPath
@@ -35,7 +37,9 @@
 .EXAMPLE
     ./Get-AzDiskInventory.ps1
 .EXAMPLE
-    ./Get-AzDiskInventory.ps1 -SubscriptionId 00000000-0000-0000-0000-000000000000 -Days 30 -Interval PT15M
+    ./Get-AzDiskInventory.ps1 -IncludeMetrics
+.EXAMPLE
+    ./Get-AzDiskInventory.ps1 -SubscriptionId 00000000-0000-0000-0000-000000000000 -IncludeMetrics -Days 30 -Interval PT15M
 #>
 <#
 .DISCLAIMER
@@ -58,7 +62,7 @@ param (
 
   [switch]$IncludeOrphanedSnapshots,
 
-  [switch]$SkipMetrics,
+  [switch]$IncludeMetrics,
 
   [ValidateRange(1, 32)]
   [int]$ThrottleLimit = 8,
@@ -142,8 +146,8 @@ $metricColumns = 'metricsStatus', 'metricsDays', 'metricsInterval',
 'avgReadLatencyMs', 'avgWriteLatencyMs', 'avgLatencyMs', 'peakLatencyMs',
 'totalIOs', 'estBillableTransactions', 'estTransactionUnits10k'
 
-if ($SkipMetrics) {
-  Write-Stage 'Skipping Azure Monitor metrics (-SkipMetrics)'
+if (-not $IncludeMetrics) {
+  Write-Stage 'Resource Graph columns only. Add -IncludeMetrics for IOPS, latency and transaction estimates'
   $results = $disks
 } else {
   # 2/ VM and LUN for every attached data disk. Latency is a VM metric split by LUN,
@@ -387,7 +391,7 @@ if ($IncludeOrphanedSnapshots) {
   Write-Stage "Wrote $(@($orphans).Count) snapshots whose source disk no longer exists ($orphanGB GB provisioned) to $orphanPath"
 }
 
-if (-not $SkipMetrics) {
+if ($IncludeMetrics) {
   $statusSummary = $results | Group-Object metricsStatus | Sort-Object Count -Descending |
     ForEach-Object { "$($_.Name)=$($_.Count)" }
   Write-Stage "Metrics status: $($statusSummary -join ', ')"
